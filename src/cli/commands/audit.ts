@@ -67,30 +67,48 @@ export async function audit(urlArg?: string): Promise<void> {
     console.log('\n' + pc.bold('Score'));
     console.log(`  Without patches: ${scoreColor(rawResult.score)} (${rawResult.verdict})`);
     console.log(`  With patches:    ${scoreColor(patchedResult.score)} (${patchedResult.verdict})`);
-    console.log(`  Improvement:     ${pc.cyan(`+${patchedResult.score - rawResult.score} points`)}`);
+    const delta = patchedResult.score - rawResult.score;
+    const deltaStr = delta >= 0 ? `+${delta}` : `${delta}`;
+    console.log(`  Improvement:     ${delta >= 0 ? pc.cyan(deltaStr) : pc.yellow(deltaStr)} points`);
 
     if (rawResult.blockType !== 'not-blocked') {
-      const s3 = p.spinner();
-      s3.start('Classifying block with Claude...');
+      if (!config.anthropicApiKey) {
+        p.log.warn('No API key configured — skipping Claude block classification. Run: ghost-shield setup');
+      } else {
+        const s3 = p.spinner();
+        s3.start('Classifying block with Claude...');
 
-      // Get page text for classification
-      const browser = await chromium.launch({ headless: true, args: stealthLaunchArgs() });
-      const ctx = await browser.newContext();
-      const pg = await ctx.newPage();
-      if (config.stealth.navigatorPatch) await applyFingerprint(pg);
-      await pg.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      const pageText = await pg.evaluate(() => document.body?.innerText?.slice(0, 1500) ?? '');
-      const pageTitle = await pg.title();
-      await browser.close();
+        // Re-fetch page text for Claude. Wrapped in try/finally so the browser is
+        // always closed even if goto times out.
+        let pageText = '';
+        let pageTitle = '';
+        const browser = await chromium.launch({ headless: true, args: stealthLaunchArgs() });
+        try {
+          const ctx = await browser.newContext();
+          const pg = await ctx.newPage();
+          if (config.stealth.navigatorPatch) {
+            await applyFingerprint(pg, {
+              canvasNoise: config.stealth.canvasNoise,
+              webglSpoof: config.stealth.webglSpoof,
+              navigatorPatch: true,
+            });
+          }
+          await pg.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          pageText = await pg.evaluate(() => document.body?.innerText?.slice(0, 1500) ?? '');
+          pageTitle = await pg.title();
+        } finally {
+          await browser.close();
+        }
 
-      const classification = await classifyBlock(pageTitle, pageText, url, config.anthropicApiKey);
-      s3.stop(pc.dim('Classification complete'));
+        const classification = await classifyBlock(pageTitle, pageText, url, config.anthropicApiKey);
+        s3.stop(pc.dim('Classification complete'));
 
-      console.log('\n' + pc.bold('Block Analysis (Claude)'));
-      console.log(`  Type:      ${pc.yellow(classification.blockType)}`);
-      console.log(`  Confidence: ${classification.confidence}%`);
-      console.log(`  Reasoning: ${pc.dim(classification.reasoning)}`);
-      console.log(`  Response:  ${pc.cyan(classification.recommendedResponse)}`);
+        console.log('\n' + pc.bold('Block Analysis (Claude)'));
+        console.log(`  Type:      ${pc.yellow(classification.blockType)}`);
+        console.log(`  Confidence: ${classification.confidence}%`);
+        console.log(`  Reasoning: ${pc.dim(classification.reasoning)}`);
+        console.log(`  Response:  ${pc.cyan(classification.recommendedResponse)}`);
+      }
     }
   } else {
     const applyPatches = mode === 'patched';

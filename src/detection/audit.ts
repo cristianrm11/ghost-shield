@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 import type { DetectionSignal, AuditResult } from '../shared/types.js';
-import { applyFingerprint, stealthLaunchArgs } from '../stealth/fingerprint.js';
+import { applyFingerprint, stealthLaunchArgs, rawLaunchArgs } from '../stealth/fingerprint.js';
 
 interface RawSignals {
   webdriver: boolean | undefined;
@@ -61,13 +61,15 @@ function evaluateSignals(raw: RawSignals): DetectionSignal[] {
       detail: raw.automationInUA ? 'Contains automation keywords' : 'Clean ✓',
     },
     {
-      name: 'Viewport vs Screen',
-      value: `${raw.viewportWidth}x${raw.viewportHeight} vs ${raw.screenWidth}x${raw.screenHeight}`,
-      suspicious: raw.screenWidth !== raw.viewportWidth && raw.screenWidth < raw.viewportWidth,
+      name: 'Screen vs Viewport',
+      value: `screen ${raw.screenWidth}x${raw.screenHeight} / viewport ${raw.viewportWidth}x${raw.viewportHeight}`,
+      // Headless default: Playwright sets screen === viewport when no screen option is given.
+      // Real browsers always have OS chrome (taskbar, browser toolbar) making screen > viewport.
+      suspicious: raw.screenWidth === raw.viewportWidth && raw.screenHeight === raw.viewportHeight,
       detail:
-        raw.screenWidth < raw.viewportWidth
-          ? 'Viewport wider than reported screen — inconsistency'
-          : 'Consistent ✓',
+        raw.screenWidth === raw.viewportWidth && raw.screenHeight === raw.viewportHeight
+          ? 'Screen exactly matches viewport — headless default, real browsers have OS chrome'
+          : `Screen ${raw.screenWidth}×${raw.screenHeight} > viewport — realistic ✓`,
     },
     {
       name: 'navigator.languages',
@@ -86,14 +88,19 @@ function scoreSignals(signals: DetectionSignal[]): number {
 export async function auditUrl(url: string, applyPatches = false): Promise<AuditResult> {
   const browser = await chromium.launch({
     headless: true,
-    args: stealthLaunchArgs(),
+    // Raw mode uses minimal args so the baseline score reflects true unpatched Playwright.
+    // Stealth args would inflate the raw score and compress the comparison delta.
+    args: applyPatches ? stealthLaunchArgs() : rawLaunchArgs(),
   });
 
   try {
     const context = await browser.newContext({
       userAgent:
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      viewport: { width: 1920, height: 1080 },
+      viewport: { width: 1280, height: 800 },
+      // Patched: explicit screen larger than viewport (real browsers always have OS chrome).
+      // Raw: no screen option — Playwright defaults screen === viewport, which is suspicious.
+      ...(applyPatches ? { screen: { width: 1920, height: 1080 } } : {}),
       locale: 'en-US',
       timezoneId: 'America/New_York',
     });

@@ -3,19 +3,26 @@ import type { Page } from 'playwright';
 // Canvas noise: add imperceptible per-session pixel variation to defeat fingerprinting
 const CANVAS_NOISE_SCRIPT = `
 (function() {
-  const seed = Math.random() * 0.0001;
+  // delta is 1-5: always a positive integer, always non-zero, consistent per session
+  const delta = Math.floor(Math.random() * 5) + 1;
   const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
   const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
 
   HTMLCanvasElement.prototype.toDataURL = function(...args) {
-    const ctx = this.getContext('2d');
+    if (this.width === 0 || this.height === 0) return origToDataURL.apply(this, args);
+    // Clone to offscreen canvas so the original canvas is never mutated
+    const offscreen = document.createElement('canvas');
+    offscreen.width = this.width;
+    offscreen.height = this.height;
+    const ctx = offscreen.getContext('2d');
     if (ctx) {
-      const w = this.width, h = this.height;
-      if (w > 0 && h > 0) {
-        const imgData = ctx.getImageData(0, 0, 1, 1);
-        imgData.data[0] = Math.max(0, imgData.data[0] - Math.floor(seed * 255));
-        ctx.putImageData(imgData, 0, 0);
+      ctx.drawImage(this, 0, 0);
+      const imgData = ctx.getImageData(0, 0, offscreen.width, offscreen.height);
+      for (let i = 0; i < imgData.data.length; i += 4) {
+        imgData.data[i] = Math.min(255, imgData.data[i] + delta);
       }
+      ctx.putImageData(imgData, 0, 0);
+      return origToDataURL.apply(offscreen, args);
     }
     return origToDataURL.apply(this, args);
   };
@@ -23,7 +30,7 @@ const CANVAS_NOISE_SCRIPT = `
   CanvasRenderingContext2D.prototype.getImageData = function(x, y, sw, sh) {
     const data = origGetImageData.call(this, x, y, sw, sh);
     for (let i = 0; i < data.data.length; i += 4) {
-      data.data[i] = Math.min(255, data.data[i] + Math.floor(Math.random() * seed * 10));
+      data.data[i] = Math.min(255, data.data[i] + delta);
     }
     return data;
   };
@@ -76,7 +83,12 @@ const NAVIGATOR_PATCH_SCRIPT = `
     });
   }
 
-  // Notifications: headless returns 'denied', real browsers 'default'
+  // Notifications: headless returns 'denied' on both static property and Permissions API.
+  // Must patch the static Notification.permission property directly — Permissions.query
+  // is a separate API and does not affect the property the audit reads.
+  try {
+    Object.defineProperty(Notification, 'permission', { get: () => 'default' });
+  } catch (_) {}
   const origQuery = Permissions.prototype.query;
   Permissions.prototype.query = function(params) {
     if (params?.name === 'notifications') {
@@ -84,6 +96,9 @@ const NAVIGATOR_PATCH_SCRIPT = `
     }
     return origQuery.call(this, params);
   };
+
+  // navigator.platform: patch to match the Windows UA string
+  Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
 })();
 `;
 
@@ -112,6 +127,18 @@ export function stealthLaunchArgs(): string[] {
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
     '--disable-accelerated-2d-canvas',
-    '--disable-gpu',
+    // --disable-gpu removed: forces SwANGLE software rendering, which contradicts the
+    // hardware GPU renderer string injected by WEBGL_SPOOF_SCRIPT and is itself a
+    // well-known headless detection signal.
+  ];
+}
+
+// Minimal args for an unpatched baseline run — no stealth flags that would
+// inflate the "raw" score in compare mode.
+export function rawLaunchArgs(): string[] {
+  return [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
   ];
 }

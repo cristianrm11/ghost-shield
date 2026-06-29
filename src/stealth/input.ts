@@ -97,13 +97,18 @@ export async function humanType(page: Page, selector: string, text: string, opts
   await delay(gaussian(200, 50));
 
   for (const char of text) {
-    // Occasional typo: press wrong key then backspace
+    // Occasional typo: press a nearby key then backspace.
+    // Guard: only emit printable ASCII (32-126) to avoid sending control characters
+    // (e.g. space-1=0x1F Unit Separator, tab-1=0x08 Backspace) to the browser.
     if (Math.random() < mistakeRate) {
-      const typo = String.fromCharCode(char.charCodeAt(0) + (Math.random() < 0.5 ? 1 : -1));
-      await page.keyboard.type(typo);
-      await delay(gaussian(meanDelayMs * 1.5, meanDelayMs * 0.5));
-      await page.keyboard.press('Backspace');
-      await delay(gaussian(meanDelayMs, meanDelayMs * 0.3));
+      const delta = Math.random() < 0.5 ? 1 : -1;
+      const typoCode = char.charCodeAt(0) + delta;
+      if (typoCode >= 32 && typoCode <= 126) {
+        await page.keyboard.type(String.fromCharCode(typoCode));
+        await delay(gaussian(meanDelayMs * 1.5, meanDelayMs * 0.5));
+        await page.keyboard.press('Backspace');
+        await delay(gaussian(meanDelayMs, meanDelayMs * 0.3));
+      }
     }
 
     await page.keyboard.type(char);

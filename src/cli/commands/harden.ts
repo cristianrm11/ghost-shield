@@ -74,66 +74,69 @@ export async function harden(urlArg?: string): Promise<void> {
     args: stealthLaunchArgs(),
   });
 
-  const contextOpts = {
-    userAgent: profile.userAgent,
-    viewport: profile.viewport,
-    locale: profile.locale,
-    timezoneId: profile.timezone,
-    ...(storageStateExists(profile) ? { storageState: profile.storageStatePath } : {}),
-  };
+  try {
+    const contextOpts = {
+      userAgent: profile.userAgent,
+      viewport: profile.viewport,
+      locale: profile.locale,
+      timezoneId: profile.timezone,
+      ...(storageStateExists(profile) ? { storageState: profile.storageStatePath } : {}),
+    };
 
-  const context = await browser.newContext(contextOpts);
-  const page = await context.newPage();
+    const context = await browser.newContext(contextOpts);
+    const page = await context.newPage();
 
-  // Apply all stealth patches
-  await applyFingerprint(page, {
-    canvasNoise: config.stealth.canvasNoise,
-    webglSpoof: config.stealth.webglSpoof,
-    navigatorPatch: config.stealth.navigatorPatch,
-  });
-
-  spinner.message(`Navigating to ${url}...`);
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-  // Human-like warm-up: random mouse movement + scroll
-  if (config.stealth.humanMouse) {
-    const vp = profile.viewport;
-    await humanMove(page, {
-      x: Math.floor(vp.width * 0.3 + Math.random() * vp.width * 0.4),
-      y: Math.floor(vp.height * 0.2 + Math.random() * vp.height * 0.3),
+    // Apply all stealth patches
+    await applyFingerprint(page, {
+      canvasNoise: config.stealth.canvasNoise,
+      webglSpoof: config.stealth.webglSpoof,
+      navigatorPatch: config.stealth.navigatorPatch,
     });
-    await humanScroll(page, 200 + Math.floor(Math.random() * 300));
-    await new Promise((r) => setTimeout(r, 500 + Math.random() * 500));
+
+    spinner.message(`Navigating to ${url}...`);
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+    // Human-like warm-up: random mouse movement + scroll
+    if (config.stealth.humanMouse) {
+      const vp = profile.viewport;
+      await humanMove(page, {
+        x: Math.floor(vp.width * 0.3 + Math.random() * vp.width * 0.4),
+        y: Math.floor(vp.height * 0.2 + Math.random() * vp.height * 0.3),
+      });
+      await humanScroll(page, 200 + Math.floor(Math.random() * 300));
+      await new Promise((r) => setTimeout(r, 500 + Math.random() * 500));
+    }
+
+    spinner.stop(pc.green('Browser ready — stealth patches applied'));
+
+    const title = await page.title();
+    p.log.info(`Page title: ${title}`);
+
+    // Detect blocks — use same patterns as detection/audit.ts
+    const pageText = await page.evaluate(() => document.body?.innerText?.slice(0, 500) ?? '');
+    const lowerText = `${title} ${pageText}`.toLowerCase();
+    if (/captcha|i'm not a robot|verify you are human/i.test(lowerText)) {
+      p.log.warn(pc.yellow('CAPTCHA detected — human handoff required'));
+    } else if (/access denied|your ip|blocked|403/i.test(lowerText)) {
+      p.log.warn(pc.red('IP block detected — consider rotating proxy'));
+    } else if (/challenge|checking your browser|cloudflare/i.test(lowerText)) {
+      p.log.warn(pc.yellow('JS challenge detected — waiting for resolution...'));
+      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => null);
+    } else {
+      p.log.success(pc.green('No block detected — page loaded cleanly'));
+    }
+
+    // Save browser state for next session
+    await context.storageState({ path: profile.storageStatePath });
+    saveProfile(profile);
+
+    if (headed) {
+      p.log.info('Browser window is open. Close it when done.');
+      await page.waitForEvent('close', { timeout: 300000 }).catch(() => null);
+    }
+  } finally {
+    await browser.close();
   }
 
-  spinner.stop(pc.green('Browser ready — stealth patches applied'));
-
-  const title = await page.title();
-  p.log.info(`Page title: ${title}`);
-
-  // Detect blocks
-  const pageText = await page.evaluate(() => document.body?.innerText?.slice(0, 500) ?? '');
-  const lowerText = `${title} ${pageText}`.toLowerCase();
-  if (/captcha|i'm not a robot|verify you are human/i.test(lowerText)) {
-    p.log.warn(pc.yellow('CAPTCHA detected — human handoff required'));
-  } else if (/access denied|blocked|403/i.test(lowerText)) {
-    p.log.warn(pc.red('IP block detected — consider rotating proxy'));
-  } else if (/checking your browser|cloudflare/i.test(lowerText)) {
-    p.log.warn(pc.yellow('JS challenge detected — waiting for resolution...'));
-    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => null);
-  } else {
-    p.log.success(pc.green('No block detected — page loaded cleanly'));
-  }
-
-  // Save browser state for next session
-  await context.storageState({ path: profile.storageStatePath });
-  saveProfile(profile);
-
-  if (headed) {
-    p.log.info('Browser window is open. Close it when done.');
-    await page.waitForEvent('close', { timeout: 300000 }).catch(() => null);
-  }
-
-  await browser.close();
   p.outro(pc.green(`Session complete. Profile "${profile.name}" state saved.`));
 }
